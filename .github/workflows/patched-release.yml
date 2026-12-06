@@ -161,12 +161,12 @@ jobs:
           git config user.name "patched-fork-bot"
           git config user.email "patched-fork-bot@users.noreply.github.com"
           for p in "${patches[@]}"; do
-            if ! git apply --check "$p" 2>/tmp/apply.err; then
+            if ! git apply --unidiff-zero --check "$p" 2>/tmp/apply.err; then
               echo "::error::$(basename "$p") no longer applies cleanly to ${{ needs.plan.outputs.upstream_tag }}. Re-diff it by hand against the current source and update the patch file on master. Refusing to ship an unpatched build."
               cat /tmp/apply.err
               exit 1
             fi
-            git apply "$p"
+            git apply --unidiff-zero "$p"
             subject="$(sed -n 's/^Subject: \[PATCH\] //p' "$p" | head -1)"
             git commit -am "${subject:-$(basename "$p")}"
           done
@@ -177,6 +177,45 @@ jobs:
           set -euo pipefail
           git push --force origin patched
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # Keeps master (the fork's default branch and home of patches/ + workflows) merged with
+  # upstream master, and flags early if a patch would break on the next release. Releases above are
+  # still built from upstream *tags* + patches/, so a conflict here never blocks them.
+  sync-master:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout fork master
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.PATCHED_FORK_PAT }}
+          persist-credentials: true
+
+      - name: Merge upstream/master into master
+        run: |
+          set -euo pipefail
+          git config user.name "patched-fork-bot"
+          git config user.email "patched-fork-bot@users.noreply.github.com"
+          git remote add upstream "https://github.com/${{ env.UPSTREAM_REPO }}.git"
+          git fetch upstream master
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "master already contains upstream/master"
+            exit 0
+          fi
+          git merge --no-edit upstream/master
+          git push origin master
+
+      - name: Check patches still apply to upstream/master
+        run: |
+          set -euo pipefail
+          git worktree add --detach ../upstream-check upstream/master
+          cd ../upstream-check
+          for p in "$GITHUB_WORKSPACE"/patches/*.patch; do
+            git apply --unidiff-zero --check "$p" || { echo "::warning::$(basename "$p") does not apply to upstream/master; fix it before the next release"; exit 1; }
+          done
 
   build:
     needs: [plan, sync-and-patch]

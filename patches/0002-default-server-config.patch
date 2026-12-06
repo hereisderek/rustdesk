@@ -25,20 +25,21 @@ builds); it's the one place common to all three.
 If PATCHED_FORK_SERVER_CONFIG is unset (empty), this is a no-op and the
 build behaves exactly like a stock, unconfigured RustDesk client.
 
-If this fails to apply, initialize() moved/changed upstream — re-diff by
-hand against src/flutter_ffi.rs.
+The hunk has zero context lines and is anchored by replacing the `fn initialize` signature
+line, so it survives unrelated drift in initialize()'s body; apply it with
+`git apply --unidiff-zero`. If it fails to apply, the signature changed
+upstream — re-diff by hand against src/flutter_ffi.rs.
 ---
- src/flutter_ffi.rs | 23 +++++++++++++++++++++++
- 1 file changed, 23 insertions(+)
+ src/flutter_ffi.rs | 28 +-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
 
 diff --git a/src/flutter_ffi.rs b/src/flutter_ffi.rs
 index 0000000..0000000 100644
 --- a/src/flutter_ffi.rs
 +++ b/src/flutter_ffi.rs
-@@ -35,6 +35,29 @@ lazy_static::lazy_static! {
- }
- 
- fn initialize(app_dir: &str, custom_client_config: &str) {
+@@ -43 +43,28 @@ lazy_static::lazy_static! {
+-fn initialize(app_dir: &str, custom_client_config: &str) {
++fn apply_fork_server_config() {
 +    // Fork default: if PATCHED_FORK_SERVER_CONFIG was baked in at build time, pre-configure this
 +    // build's server from it, unless the user already set their own — each field below is only
 +    // applied when the corresponding option is still empty, so a user's own Settings -> ID/Relay
@@ -62,8 +63,9 @@ index 0000000..0000000 100644
 +            }
 +        }
 +    }
-     flutter::async_tasks::start_flutter_async_runner();
-     // `APP_DIR` is set in `main_get_data_dir_ios()` on iOS.
-     #[cfg(not(target_os = "ios"))]
++}
++
++fn initialize(app_dir: &str, custom_client_config: &str) {
++    apply_fork_server_config();
 --
 2.43.0

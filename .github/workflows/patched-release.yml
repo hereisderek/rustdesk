@@ -87,9 +87,26 @@ jobs:
           version="${upstream_tag#v}"
           patched_tag="${version}-patched"
 
+          # A tag alone does not prove a complete build: publishing a release creates the tag, and
+          # a platform job that is cancelled or fails (e.g. a macOS runner problem) leaves a release
+          # missing assets while the `tag` job is skipped. Without this check every later scheduled
+          # run saw the tag and skipped the version, so the missing asset was never rebuilt.
+          # Count the version as built only when its release carries every expected asset type.
           already_built=false
           if gh api "repos/${{ github.repository }}/git/ref/tags/${patched_tag}" >/dev/null 2>&1; then
-            already_built=true
+            assets="$(gh api "repos/${{ github.repository }}/releases/tags/${patched_tag}" --jq '[.assets[].name] | join(" ")' 2>/dev/null || true)"
+            missing=""
+            for ext in dmg apk exe msi; do
+              case " ${assets} " in
+                *".${ext} "*) ;;
+                *) missing="${missing} ${ext}" ;;
+              esac
+            done
+            if [ -z "$missing" ]; then
+              already_built=true
+            else
+              echo "::warning::${patched_tag} exists but its release is missing:${missing}. Treating it as not built so a scheduled run rebuilds it."
+            fi
           fi
 
           should_run=true

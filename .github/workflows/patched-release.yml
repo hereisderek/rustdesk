@@ -6,8 +6,9 @@ name: Sync upstream, patch, and release (patched fork)
 #
 # Triggers:
 #   - schedule:          daily check for a new upstream release; no-ops if already built.
-#   - workflow_dispatch:  manual run (optionally pin an upstream tag); builds but never publishes
-#                          a GitHub Release, so ad-hoc runs can't accidentally ship one.
+#   - workflow_dispatch:  manual run (optionally pin an upstream tag); builds but does not publish
+#                          a GitHub Release unless the `publish` input is ticked, so ad-hoc runs
+#                          can't accidentally ship one. Use publish=true to repair an incomplete release.
 #   - push a "<version>-patched" tag: forces a (re)build of that exact upstream version and
 #     force-updates the tag to the fresh build. Note: pushes made with the default GITHUB_TOKEN
 #     (i.e. the `tag` job below) do not themselves trigger this event, so this can't self-loop.
@@ -24,6 +25,11 @@ on:
         description: "Upstream rustdesk/rustdesk tag to sync to (blank = latest release)"
         required: false
         type: string
+      publish:
+        description: "Publish the build to the <version>-patched GitHub Release (default: build only, no release)"
+        required: false
+        type: boolean
+        default: false
   push:
     tags:
       - "*-patched"
@@ -44,6 +50,8 @@ concurrency:
 
 env:
   UPSTREAM_REPO: rustdesk/rustdesk
+  # Automatic rebuilds of an incomplete <version>-patched release stop after this many days.
+  RETRY_WINDOW_DAYS: "3"
 
 jobs:
   plan:
@@ -54,6 +62,7 @@ jobs:
       patched_tag: ${{ steps.resolve.outputs.patched_tag }}
       should_run: ${{ steps.resolve.outputs.should_run }}
       is_manual: ${{ steps.resolve.outputs.is_manual }}
+      publish: ${{ steps.resolve.outputs.publish }}
     steps:
       - name: Resolve upstream tag and decide whether to run
         id: resolve
@@ -62,6 +71,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_UPSTREAM_TAG: ${{ github.event.inputs.upstream_tag }}
+          INPUT_PUBLISH: ${{ github.event.inputs.publish }}
         run: |
           set -euo pipefail
 
@@ -87,9 +97,40 @@ jobs:
           version="${upstream_tag#v}"
           patched_tag="${version}-patched"
 
+          # A tag alone does not prove a complete build: publishing a release creates the tag, and
+          # a platform job that is cancelled or fails (e.g. a macOS runner problem) leaves a release
+          # missing assets while the `tag` job is skipped. Without this check every later scheduled
+          # run saw the tag and skipped the version, so the missing asset was never rebuilt.
+          # Count the version as built only when its release carries every expected asset type.
           already_built=false
           if gh api "repos/${{ github.repository }}/git/ref/tags/${patched_tag}" >/dev/null 2>&1; then
-            already_built=true
+            assets="$(gh api "repos/${{ github.repository }}/releases/tags/${patched_tag}" --jq '[.assets[].name] | join(" ")' 2>/dev/null || true)"
+            missing=""
+            for ext in dmg apk exe msi; do
+              case " ${assets} " in
+                *".${ext} "*) ;;
+                *) missing="${missing} ${ext}" ;;
+              esac
+            done
+            if [ -z "$missing" ]; then
+              already_built=true
+            else
+              # Bound the automatic retries: if a platform keeps failing, rebuilding every day
+              # forever wastes runner minutes. Retry only while the release is under
+              # RETRY_WINDOW_DAYS old; after that, stop and ask for a manual repair run
+              # (workflow_dispatch with upstream_tag + publish=true).
+              published="$(gh api "repos/${{ github.repository }}/releases/tags/${patched_tag}" --jq .created_at 2>/dev/null || true)"
+              age_days=999
+              if [ -n "$published" ]; then
+                age_days=$(( ( $(date -u +%s) - $(date -u -d "$published" +%s) ) / 86400 ))
+              fi
+              if [ "$age_days" -lt "${RETRY_WINDOW_DAYS}" ]; then
+                echo "::warning::${patched_tag} exists but its release is missing:${missing} (age ${age_days}d). Treating it as not built so this run rebuilds it."
+              else
+                echo "::warning::${patched_tag} release is missing:${missing} and is ${age_days}d old (retry window ${RETRY_WINDOW_DAYS}d). Not retrying automatically; run this workflow manually with upstream_tag=${upstream_tag} and publish=true."
+                already_built=true
+              fi
+            fi
           fi
 
           should_run=true
@@ -97,7 +138,14 @@ jobs:
             should_run=false
           fi
 
+          # Scheduled and tag-push runs publish; a manual dispatch publishes only when asked to.
+          publish=true
+          if [ "$is_manual" = "true" ] && [ "${INPUT_PUBLISH:-false}" != "true" ]; then
+            publish=false
+          fi
+
           {
+            echo "publish=$publish"
             echo "upstream_tag=$upstream_tag"
             echo "version=$version"
             echo "patched_tag=$patched_tag"
@@ -112,7 +160,7 @@ jobs:
             echo "- patched tag: $patched_tag"
             echo "- already built: $already_built"
             echo "- will run: $should_run"
-            echo "- publish release: $([ "$is_manual" = "true" ] && echo false || echo true)"
+            echo "- publish release: $publish"
           } >> "$GITHUB_STEP_SUMMARY"
 
   sync-and-patch:
@@ -226,7 +274,7 @@ jobs:
       checkout-ref: ${{ needs.sync-and-patch.outputs.patched_sha }}
       version: ${{ needs.plan.outputs.version }}
       upload-artifact: true
-      publish-release: ${{ needs.plan.outputs.is_manual != 'true' }}
+      publish-release: ${{ needs.plan.outputs.publish == 'true' }}
       upload-tag: ${{ needs.plan.outputs.patched_tag }}
 
   tag:

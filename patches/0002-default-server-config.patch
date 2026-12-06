@@ -14,6 +14,12 @@ flutter-build-patched.yml, which exports it as an env var so option_env!
 below can see it at compile time) and, at runtime, in the user's own local
 Config once set.
 
+The host is stored as the build's built-in default (PROD_RENDEZVOUS_SERVER, the fallback
+used when no custom server is set) and also as the custom-rendezvous-server option when
+that is still empty, so Settings -> ID/Relay Server shows it like the key, api and relay
+fields. The Flutter settings screen only reads the option, so without this the ID server
+field looked empty even though the client was using the baked host.
+
 Decoding reuses get_custom_server_from_string() (src/custom_server.rs) — the
 same parser the exe-filename/QR/clipboard-import paths already use — instead
 of hand-rolling the format here.
@@ -30,15 +36,14 @@ line, so it survives unrelated drift in initialize()'s body; apply it with
 `git apply --unidiff-zero`. If it fails to apply, the signature changed
 upstream — re-diff by hand against src/flutter_ffi.rs.
 ---
- src/flutter_ffi.rs | 28 +-
- 1 file changed, 27 insertions(+), 1 deletion(-)
+ src/flutter_ffi.rs | 33 +-
+ 1 file changed, 33 insertions(+), 0 deletions(-)
 
 diff --git a/src/flutter_ffi.rs b/src/flutter_ffi.rs
 index 0000000..0000000 100644
 --- a/src/flutter_ffi.rs
 +++ b/src/flutter_ffi.rs
-@@ -43 +43,28 @@ lazy_static::lazy_static! {
--fn initialize(app_dir: &str, custom_client_config: &str) {
+@@ -42,0 +43,32 @@ lazy_static::lazy_static! {
 +fn apply_fork_server_config() {
 +    // Fork default: if PATCHED_FORK_SERVER_CONFIG was baked in at build time, pre-configure this
 +    // build's server from it, unless the user already set their own — each field below is only
@@ -49,7 +54,13 @@ index 0000000..0000000 100644
 +        if !cfg.is_empty() {
 +            if let Ok(server) = crate::custom_server::get_custom_server_from_string(cfg) {
 +                if !server.host.is_empty() {
-+                    *config::PROD_RENDEZVOUS_SERVER.write().unwrap() = server.host;
++                    // Keep the built-in default (the fallback used when no custom server is
++                    // set) and also fill the visible option, so Settings -> ID/Relay Server
++                    // shows the host like the key/api/relay fields. A user's own value wins.
++                    *config::PROD_RENDEZVOUS_SERVER.write().unwrap() = server.host.clone();
++                    if get_option("custom-rendezvous-server").is_empty() {
++                        set_option("custom-rendezvous-server".to_owned(), server.host);
++                    }
 +                }
 +                if !server.key.is_empty() && get_option("key").is_empty() {
 +                    set_option("key".to_owned(), server.key);
@@ -65,7 +76,7 @@ index 0000000..0000000 100644
 +    }
 +}
 +
-+fn initialize(app_dir: &str, custom_client_config: &str) {
+@@ -43,0 +76 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
 +    apply_fork_server_config();
---
+-- 
 2.43.0

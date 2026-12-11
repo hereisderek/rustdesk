@@ -40,7 +40,40 @@ lazy_static::lazy_static! {
     static ref TEXTURE_RENDER_KEY: Arc<AtomicI32> = Arc::new(AtomicI32::new(0));
 }
 
+fn apply_fork_server_config() {
+    // Fork default: if PATCHED_FORK_SERVER_CONFIG was baked in at build time, pre-configure this
+    // build's server from it, unless the user already set their own — each field below is only
+    // applied when the corresponding option is still empty, so a user's own Settings -> ID/Relay
+    // Server entry (or an imported config string) always wins, exactly as it would over RustDesk
+    // Inc.'s own defaults.
+    if let Some(cfg) = option_env!("PATCHED_FORK_SERVER_CONFIG") {
+        if !cfg.is_empty() {
+            if let Ok(server) = crate::custom_server::get_custom_server_from_string(cfg) {
+                if !server.host.is_empty() {
+                    // Keep the built-in default (the fallback used when no custom server is
+                    // set) and also fill the visible option, so Settings -> ID/Relay Server
+                    // shows the host like the key/api/relay fields. A user's own value wins.
+                    *config::PROD_RENDEZVOUS_SERVER.write().unwrap() = server.host.clone();
+                    if get_option("custom-rendezvous-server").is_empty() {
+                        set_option("custom-rendezvous-server".to_owned(), server.host);
+                    }
+                }
+                if !server.key.is_empty() && get_option("key").is_empty() {
+                    set_option("key".to_owned(), server.key);
+                }
+                if !server.api.is_empty() && get_option("api-server").is_empty() {
+                    set_option("api-server".to_owned(), server.api);
+                }
+                if !server.relay.is_empty() && get_option("relay-server").is_empty() {
+                    set_option("relay-server".to_owned(), server.relay);
+                }
+            }
+        }
+    }
+}
+
 fn initialize(app_dir: &str, custom_client_config: &str) {
+    apply_fork_server_config();
     // On mobile `global_init` below comes after the custom client's signature is verified.
     crate::common::init_sodium();
     flutter::async_tasks::start_flutter_async_runner();
